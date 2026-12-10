@@ -11,7 +11,8 @@ import uvicorn
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from erpilot_api.bootstrap import ORDER_EXAMPLE, build_live_app
+from erpilot_api.bootstrap import build_live_app
+from erpilot_api.modules import ORDER_EXAMPLE, READINESS_TIMEOUT_SECONDS
 
 
 def initialize_database(database: Path):
@@ -29,7 +30,7 @@ def initialize_database(database: Path):
         temporary.unlink(missing_ok=True)
 
 
-async def check_dependencies(app, *, timeout_seconds=3):
+async def check_dependencies(app, *, timeout_seconds=READINESS_TIMEOUT_SECONDS):
     """Verify checkpoint, identity store and the selected business module dependency."""
     async with asyncio.timeout(timeout_seconds):
         await app.state.service._checkpointer.aget_tuple(

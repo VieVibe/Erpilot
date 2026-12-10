@@ -12,9 +12,7 @@ from agent_core.llm import LLMClient, LLMConfig
 from agent_core.runtime_config import LoopConfig
 
 from erpilot_api.main import create_app
-from erpilot_api.modules import load_module
-
-ORDER_EXAMPLE = "order-example"
+from erpilot_api.modules import ORDER_EXAMPLE, load_module
 
 
 def semantic_settings(config, mode):

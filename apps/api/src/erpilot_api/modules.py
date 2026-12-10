@@ -7,7 +7,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field, fields
 from hashlib import sha256
 from importlib import import_module
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoints, entry_points
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from agent_core.recovery import MutationReconciler
@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
 ENTRY_POINT_GROUP = "erpilot.business_modules"
 PLUGIN_API_VERSION = 1
+ORDER_EXAMPLE = "order-example"
+READINESS_TIMEOUT_SECONDS = 3
 
 
 class ModuleBindingError(ValueError):
@@ -27,6 +29,12 @@ class ModuleBindingError(ValueError):
 
 class PluginApiVersionError(ModuleBindingError):
     """The plugin requires an unsupported host API version."""
+
+
+class PluginEntryPointError(ValueError):
+    def __init__(self, status: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class LegacyServiceOptions(TypedDict, total=False):
@@ -283,6 +291,11 @@ def validate_module(module: BusinessModule) -> BusinessModule:
     return module
 
 
+def installed_module_entry_points() -> EntryPoints:
+    """Read distribution metadata without importing plugin modules."""
+    return entry_points(group=ENTRY_POINT_GROUP)
+
+
 async def load_module(spec: str) -> BusinessModule:
     """Load module:factory or an installed erpilot.business_modules entry point."""
     if ":" in spec:
@@ -291,12 +304,19 @@ async def load_module(spec: str) -> BusinessModule:
             raise ValueError("ERPILOT_MODULE must be a plugin name or Python module:factory")
         factory = getattr(import_module(module_name), factory_name)
     else:
-        matches = [point for point in entry_points(group=ENTRY_POINT_GROUP)
-                   if point.name == spec]
+        if spec == ORDER_EXAMPLE:
+            raise PluginEntryPointError(
+                "reserved", f"{spec!r} is reserved for the built-in example",
+            )
+        matches = [point for point in installed_module_entry_points() if point.name == spec]
         if not matches:
-            raise ValueError(f"business module plugin {spec!r} is not installed")
+            raise PluginEntryPointError(
+                "not_installed", f"business module plugin {spec!r} is not installed",
+            )
         if len(matches) > 1:
-            raise ValueError(f"business module plugin {spec!r} is ambiguous")
+            raise PluginEntryPointError(
+                "ambiguous", f"business module plugin {spec!r} is ambiguous",
+            )
         factory = matches[0].load()
     result = factory()
     if inspect.isawaitable(result):

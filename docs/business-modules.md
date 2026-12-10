@@ -63,9 +63,13 @@ acme-ticketing = "your_company.ticketing:create_module"
 
 安装这个包后设置 `ERPILOT_MODULE=acme-ticketing` 即可加载。没有同名入口、存在重复入口或工厂返回类型错误时，Erpilot 会拒绝启动。
 
+用 `erpilot plugin list` 查看当前 Python 环境注册的入口、安装包和版本。命令只读取安装元数据，可在配置目标系统前执行。`--json` 还提供工厂定位和入口状态，便于 CI 检查。`ambiguous` 表示多个安装包注册了同名入口，可调整入口名，或在开发环境临时用 `module:factory` 指定工厂。`order-example` 由宿主保留给订单参考实现。
+
 新插件统一从 `erpilot_api.plugin` 导入 `BusinessModule`、`BusinessSessionContext`、`Tool`、连接器和对账类型。构造模块时声明 `api_version=1`。未声明版本的现有模块按 v1 加载，当前宿主拒绝其他 API 版本。兼容扩展沿用 v1，破坏性变更需要新的 API 版本。模块自己的 `version` 用于插件发布与会话恢复，和宿主 API 版本各自独立。可在 `plugin check --json` 或 `/api/runtime` 查看 `module.api_version`。
 
 插件仓库可以在 CI 中运行 `erpilot plugin check acme-ticketing --json`。它使用宿主的加载和契约校验逻辑，无需启动模型、API 或 checkpoint 数据库。插件工厂仍需要自己的配置。JSON 中的 `module.contract` 与宿主报告的工具契约摘要来自同一接口，可用于比较发布前后的契约。工具清单包含名称与风险级别。
+
+配置好测试后端后，可运行 `erpilot plugin check expense-example --health --json`，执行插件声明的 `health_check`，与部署就绪检查使用同一个回调。通过时 `health` 为 `ready`。未声明回调的插件报告 `not_configured`。依赖探测失败时命令以非零状态退出，输出错误分类。
 
 要验收脚手架的示例查询，可执行：
 
@@ -73,7 +77,7 @@ acme-ticketing = "your_company.ticketing:create_module"
 erpilot plugin check acme-ticketing --read-tool get_ticket --args '{"ticket_id":"DEMO-001"}'
 ```
 
-这个选项以测试会话直接调用普通只读工具，可使用模拟后端。连接真实后端时，命令会发起查询。业务结果由插件自己的测试断言，命令只报告工具是否正常返回。
+这个选项以测试会话直接调用普通只读工具，可使用模拟后端。连接真实后端时，命令会发起查询。`--health` 和 `--read-tool` 可一起使用，共享同一次插件生命周期，按先探测依赖、再调用工具的顺序执行。业务结果由插件自己的测试断言，命令报告工具是否正常返回。
 
 | 扩展点 | 开发者实现 |
 | --- | --- |

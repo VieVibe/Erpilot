@@ -4,6 +4,8 @@
 
 仓库提供订单与库存参考实现、连接独立 HTTP 服务的报销示例，以及基于固定数据的工单查询插件脚手架。每个应用实例启动时加载一个业务模块，CRM、OA 和其他目标系统可在独立插件仓库中实现同一接入契约。 [业务模块开发与接入](docs/business-modules.md)
 
+安装插件后，运行 `erpilot plugin list` 核对入口和重名情况，用 `erpilot plugin check <名称> --health` 验证工具契约和插件声明的依赖，再将入口名称填入 `ERPILOT_MODULE`。
+
 面向 **Agent 应用开发 / Python 后端工程**的求职作品。模型负责提出工具调用，应用负责核对来源、业务规则与审批，数据库负责记录最终事实。
 
 [三分钟演示](docs/demo-guide.md) · [实际架构](docs/architecture.md) · [面试案例](docs/interview-cases.md) · [投递材料](docs/application-kit.md) · [当前状态与证据](docs/project-status.md)
