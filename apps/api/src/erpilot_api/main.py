@@ -35,6 +35,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from erpilot_api.auth import AuthMiddleware, register_auth
 from erpilot_api.auth_store import AuthStore
@@ -426,23 +427,31 @@ def create_app(
         return await service.cancel_session(session_id)
 
     @app.get("/api/runs/{run_id}/events")
-    async def run_events(run_id: str, after_seq: int = Query(default=0, ge=0)):
+    def run_events(run_id: str, after_seq: int = Query(default=0, ge=0)):
         store = service._run_store
-        run = store.get_run(run_id) if store else None
+        run = store.get_run(run_id, summary_only=True) if store else None
         if run is None:
             raise SessionError(404, "run_not_found", "运行记录不存在")
         service.check_session_binding(run["session_id"])
 
+        def poll(cursor):
+            # 先读状态，确保读到终态时也能读到它之前落盘的事件。
+            current = store.get_run(run_id, summary_only=True)
+            if current is None:
+                return [], True
+            terminal = current["status"] in {"completed", "failed", "cancelled"}
+            return store.read_events(run_id, after_seq=cursor), terminal
+
         async def replay_and_follow():
             cursor = after_seq
             while True:
-                for event in store.read_events(run_id, after_seq=cursor):
+                events, terminal = await run_in_threadpool(poll, cursor)
+                for event in events:
                     cursor = event["seq"]
                     frame = sse_frame(event["type"], {**event["payload"], "run_id": run_id})
                     frame["id"] = str(cursor)
                     yield frame
-                current = store.get_run(run_id)
-                if current is None or current["status"] in {"completed", "failed", "cancelled"}:
+                if terminal:
                     return
                 await asyncio.sleep(0.25)
 

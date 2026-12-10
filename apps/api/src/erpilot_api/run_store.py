@@ -61,6 +61,9 @@ class RunStore:
                     ON run(session_id)
                     WHERE status IN ('running', 'waiting_approval', 'recovering',
                                      'reconciliation_required', 'unknown');
+                CREATE INDEX IF NOT EXISTS run_by_session ON run(session_id);
+                CREATE INDEX IF NOT EXISTS run_session_by_updated_at
+                    ON run_session(updated_at DESC, session_id DESC);
                 CREATE TABLE IF NOT EXISTS session_binding (
                     session_id TEXT PRIMARY KEY,
                     binding TEXT NOT NULL
@@ -280,15 +283,17 @@ class RunStore:
             )
             return row["run_id"]
 
-    def get_run(self, run_id: str) -> dict[str, Any] | None:
+    def get_run(self, run_id: str, *, summary_only: bool = False) -> dict[str, Any] | None:
+        columns = "run_id, session_id, status, checkpoint_version" if summary_only else "*"
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM run WHERE run_id=?", (run_id,)).fetchone()
+            row = conn.execute(f"SELECT {columns} FROM run WHERE run_id=?", (run_id,)).fetchone()
         if row is None:
             return None
         result = dict(row)
         if result["checkpoint_version"] != SCHEMA_VERSION:
             raise SchemaVersionError("unsupported run checkpoint version")
-        result["messages"] = json.loads(result.pop("messages_json"))
+        if not summary_only:
+            result["messages"] = json.loads(result.pop("messages_json"))
         return result
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:

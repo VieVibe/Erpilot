@@ -656,6 +656,39 @@ async def test_run_event_cursor_replays_then_stops_for_completed_run(tmp_path):
     assert invalid.status_code == 422
 
 
+async def test_run_event_replay_drains_events_committed_during_delivery(tmp_path):
+    app = _app([], tmp_path)
+    store = app.state.run_store
+    run_id = store.create_run("race", "hello", [], None)
+    first = {
+        "event_id": "race-delta", "session_id": "race", "run_id": run_id,
+        "segment_id": "first", "seq": 1, "type": "delta", "payload": {"text": "ok"},
+    }
+    store.append_presentation_events([first])
+
+    async def complete_after_first_frame(scope, receive, send):
+        async def send_frame(message):
+            if b"event: delta" in message.get("body", b""):
+                store.append_presentation_events([{
+                    **first, "event_id": "race-done", "seq": 2, "type": "done",
+                    "payload": {"completed": True},
+                }])
+                store.finish_run(run_id, [{"role": "assistant", "content": "ok"}], "ok")
+            await send(message)
+
+        await app(scope, receive, send_frame)
+
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(complete_after_first_frame), base_url="http://test",
+    ) as client:
+        replay = await asyncio.wait_for(client.get(f"/api/runs/{run_id}/events"), timeout=5)
+
+    assert replay.status_code == 200
+    replay_ids = [line for line in replay.text.splitlines() if line.startswith("id: ")]
+    assert replay_ids == ["id: 1", "id: 2"]
+    assert "event: done" in replay.text
+
+
 # ---- 阶段二：心跳与展示投影 ----
 
 

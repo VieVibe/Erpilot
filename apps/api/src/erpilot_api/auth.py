@@ -81,7 +81,7 @@ class AuthMiddleware:
                 elif path != "/api/chat/stream":
                     raise AuthError(422, "session_required", "请指定当前会话")
             if run_match := re.fullmatch(r"/api/runs/([^/]+)/events", path):
-                run = self.service._run_store.get_run(run_match[1])
+                run = self.service._run_store.get_run(run_match[1], summary_only=True)
                 if run is None:
                     raise AuthError(404, "run_not_found", "运行记录不存在")
                 self.store.require_owner(identity, run["session_id"])
