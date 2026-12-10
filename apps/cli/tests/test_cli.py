@@ -1,5 +1,6 @@
 import json
 
+import mcp_erp
 from agent_core.approval import RISK_SINGLE_CONFIRM
 from agent_core.demo_tools import DEMO_TOOLS, WRITES_PROMPT
 from agent_core.testing import USAGE, chunk, make_client, sse_response
@@ -23,7 +24,7 @@ def test_cli_writes_uses_write_prompt(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "_trace_sinks", lambda: [])
     monkeypatch.setattr(main.LLMConfig, "from_env", lambda: client.config)
     monkeypatch.setattr(main, "LLMClient", lambda config: client)
-    monkeypatch.setattr(main, "build_agent_tools", lambda **kwargs: [write])
+    monkeypatch.setattr(mcp_erp, "build_agent_tools", lambda **kwargs: [write])
     result = CliRunner().invoke(main.app, ["chat", "--writes", "--trace-dir", str(tmp_path), "hi"])
     assert result.exit_code == 0, result.output
     assert requests[0]["messages"][0]["content"] == WRITES_PROMPT

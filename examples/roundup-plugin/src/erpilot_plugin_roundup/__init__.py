@@ -142,5 +142,6 @@ def create_module():
         for_context=lambda context: adapter(context).tools(writes),
         reconciler_for_context=adapter, lifespan=connector.lifespan,
         connector_summary=config.public_summary(),
+        target_identity=config.target_identity,
         suggestions=("查询工单 1", "创建一张标题为「补货报表加载失败」的工单"),
     )

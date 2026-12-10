@@ -36,7 +36,7 @@ async def host(tmp_path, mode, model, *, writes=False):
     provider = await SessionErpTools.create(path, intent_mode=mode, writes=writes, gate=gate)
     app = create_app(client_factory=lambda: model, session_erp_tools=provider,
                      checkpointer=InMemorySaver(), trace_dir=tmp_path / "traces",
-                     scripted_demo=True, approval_gate=gate)
+                     scripted_demo=True, approval_gate=gate, full_trace=True)
     return app, provider, engine
 
 
@@ -44,6 +44,23 @@ class TextModel:
     async def stream_chat(self, messages, tools=None):
         yield TextDelta("你好")
         yield StreamEnd(Usage(2, 1, 3))
+
+
+async def test_metadata_trace_omits_intent_source(tmp_path, monkeypatch):
+    monkeypatch.setenv("ERPILOT_TRACE_MODE", "metadata")
+    app, _, engine = await host(tmp_path, "shadow", TextModel())
+    try:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app),
+                                      base_url="http://test") as client:
+            response = await client.post("/api/chat/stream",
+                                         json={"session_id": "s", "message": SOURCE})
+            assert "event: done" in response.text
+        [rows] = records(tmp_path / "traces")
+        assert "current_source" not in rows[0]["data"]
+        assert SOURCE not in json.dumps(rows, ensure_ascii=False)
+        assert rows[-1]["data"]["business_model_requests"] == 1
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow", "enforce"])

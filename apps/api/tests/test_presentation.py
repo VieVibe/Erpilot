@@ -4,8 +4,25 @@ import json
 import sqlite3
 
 from agent_core.events import ReasoningDelta, ToolCallFinished
-from erpilot_api.presentation import build_presentation
+from erpilot_api.presentation import build_presentation, window_history
 from erpilot_api.run_store import RunStore
+
+
+def test_recent_page_does_not_attach_an_older_result_to_a_reused_pending_call():
+    call = {"role": "assistant", "tool_calls": [{"id": "reused"}]}
+    result = {"call_id": "reused", "content": "old result"}
+    state = {
+        "messages": [
+            {"role": "user", "content": "old"}, call,
+            {"role": "tool", "tool_call_id": "reused", "content": "old result"},
+            {"role": "user", "content": "new"}, call,
+        ],
+        "tool_results": [result],
+    }
+    window_history(state, limit=1)
+    assert state["tool_results"] == []
+    assert state["messages"][-1] == call
+
 
 # ---- 展示事件表 ----
 

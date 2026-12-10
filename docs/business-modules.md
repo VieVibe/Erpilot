@@ -67,6 +67,8 @@ acme-ticketing = "your_company.ticketing:create_module"
 
 新插件统一从 `erpilot_api.plugin` 导入 `BusinessModule`、`BusinessSessionContext`、`Tool`、连接器和对账类型。构造模块时声明 `api_version=1`。未声明版本的现有模块按 v1 加载，当前宿主拒绝其他 API 版本。兼容扩展沿用 v1，破坏性变更需要新的 API 版本。模块自己的 `version` 用于插件发布与会话恢复，和宿主 API 版本各自独立。可在 `plugin check --json` 或 `/api/runtime` 查看 `module.api_version`。
 
+`erpilot-cli` 的插件管理命令可与基础宿主一起安装。订单示例对话通过 `erpilot-cli[order-example]` 安装，或在工作区用 `uv run --package erpilot-cli --extra order-example erpilot chat` 启动。
+
 插件仓库可以在 CI 中运行 `erpilot plugin check acme-ticketing --json`。它使用宿主的加载和契约校验逻辑，无需启动模型、API 或 checkpoint 数据库。插件工厂仍需要自己的配置。JSON 中的 `module.contract` 与宿主报告的工具契约摘要来自同一接口，可用于比较发布前后的契约。工具清单包含名称与风险级别。
 
 配置好测试后端后，可运行 `erpilot plugin check expense-example --health --json`，执行插件声明的 `health_check`，与部署就绪检查使用同一个回调。通过时 `health` 为 `ready`。未声明回调的插件报告 `not_configured`。依赖探测失败时命令以非零状态退出，输出错误分类。
@@ -93,6 +95,7 @@ erpilot plugin check acme-ticketing --read-tool get_ticket --args '{"ticket_id":
 | `lifespan` | 可选异步上下文管理器工厂，由 API 在启动时进入、关闭时退出 |
 | `suggestions` | 工作台的示例输入 |
 | `version` | 模块版本，升级业务契约时同步调整 |
+| `target_identity` | 写插件必填，标识实际业务实例或组织，使用稳定且不含凭据的字符串 |
 | `loop_config` | 可选 `agent_core.runtime_config.LoopConfig`，设置工具超时、重试和最大推理步数等运行参数 |
 
 可以直接复制 `apps/api/src/erpilot_api/examples/expense.py`，替换 HTTP 地址、请求映射和结果映射。调用方也可以通过 `create_app(business_module=...)` 直接装配。模块模式拥有工具和恢复配置，混用显式 `tools`、旧 ERP provider 或全局 reconciler 会报错。
@@ -109,7 +112,9 @@ HTTP 插件可以使用 `HttpConnectorConfig.client(context)` 创建异步客户
 
 默认模型执行预算为每条用户请求 16 步。下一条消息使用新的执行预算；插件可通过自己的 `loop_config` 设置其他值。
 
-新会话首次执行时，Erpilot 将实例 ID、模块名称、恢复版本和恢复契约摘要绑定到会话记录及 checkpoint。只有这四项都匹配才能继续该会话或恢复待审批操作。设置稳定的 `ERPILOT_INSTANCE_ID` 来区分实际接入实例，尤其是同一个插件连接不同系统实例、组织或租户时。留空时用模块名称作为实例 ID。切换目标系统实例时，改用独立的实例 ID 和存储，并新建会话。恢复旧任务时使用原实例配置和原存储。
+新会话首次执行时，Erpilot 将宿主实例 ID、模块名称、恢复版本、恢复契约摘要绑定到会话和 checkpoint。启用写工具时，绑定还包含插件声明的目标标识摘要。HTTP 插件可用 `HttpConnectorConfig.target_identity` 取得连接地址标识。同一地址服务多个组织时，插件应把目标组织的稳定 ID 也纳入 `target_identity`。凭据轮换可沿用原标识。`ERPILOT_INSTANCE_ID` 用于区分宿主部署，留空时沿用模块名称。
+
+已有 v1 写插件在升级宿主前需要补充 `target_identity`。首次给插件增加目标标识时，旧会话保留原绑定，宿主会拒绝用新绑定执行旧审批。请在升级前用原部署处理旧待办。切换目标系统后创建新会话，并按目标实例保留独立的存储。
 
 经回归验证的兼容升级可以显式声明 `recovery_version`，保持原版本的绑定值。未声明时沿用发布版本。仅修改工具说明文字时，`recovery_descriptions` 可以为修改过的工具声明旧说明，用于计算恢复摘要。工具参数、风险、重试规则及实例身份仍需匹配。遇到写入语义、权限或对账行为变化，应更新恢复版本并在旧部署处理旧待办。可在 `/api/runtime` 和 `plugin check --json` 核对版本与摘要。
 

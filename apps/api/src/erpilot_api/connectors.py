@@ -113,6 +113,11 @@ class HttpConnectorConfig:
             verify_tls=_env_bool(f"{normalized}_VERIFY_TLS", True),
         )
 
+    @property
+    def target_identity(self) -> str:
+        """Identify the HTTP endpoint independently of credentials and timeouts."""
+        return str(httpx2.URL(self.base_url)).rstrip("/")
+
     def headers(
         self, context: BusinessSessionContext | None = None, *, raw_authorization: bool = False,
     ) -> dict[str, str]:

@@ -31,6 +31,10 @@ class PluginApiVersionError(ModuleBindingError):
     """The plugin requires an unsupported host API version."""
 
 
+class PluginTargetIdentityError(ModuleBindingError):
+    """A writable plugin has not identified its business system."""
+
+
 class PluginEntryPointError(ValueError):
     def __init__(self, status: str, message: str) -> None:
         super().__init__(message)
@@ -108,9 +112,11 @@ class BusinessModule:
     api_version: int = PLUGIN_API_VERSION
     recovery_version: str | None = None
     recovery_descriptions: Mapping[str, str] = field(default_factory=dict)
+    target_identity: str | None = field(default=None, repr=False)
     _catalog: dict[str, dict[str, Any]] = field(init=False, repr=False, compare=False)
     _contract: str = field(init=False, repr=False, compare=False)
     _recovery_digest: str = field(init=False, repr=False, compare=False)
+    _target_binding: str | None = field(init=False, repr=False, compare=False)
     runtime_loop_config: LoopConfig | None = field(init=False, repr=False, compare=False)
     runtime_order_hooks: "OrderServiceHooks | None" = field(init=False, repr=False, compare=False)
     runtime_capabilities: BusinessRuntimeFeatures = field(init=False, repr=False, compare=False)
@@ -123,6 +129,12 @@ class BusinessModule:
             raise ValueError("business module version is required")
         if self.recovery_version is not None and not self.recovery_version.strip():
             raise ValueError("recovery_version must not be blank")
+        target = self.target_identity
+        if target is not None and (not isinstance(target, str) or not target.strip()):
+            raise PluginTargetIdentityError("target_identity must be a non-blank string")
+        object.__setattr__(
+            self, "_target_binding", sha256(target.encode()).hexdigest() if target else None,
+        )
         if self.instructions is None and self.data_source != "mcp":
             raise ValueError("custom business modules must provide instructions")
         if self.data_source not in {"custom", "mcp", "demo"}:
@@ -231,7 +243,12 @@ class BusinessModule:
             "recovery_contract": self._recovery_digest,
             "contract": self._contract,
             "api_version": self.api_version,
+            **({"target_binding": self._target_binding} if self._target_binding else {}),
         }
+
+
+class _LocalOrderModule(BusinessModule):
+    """Host-owned reference implementation with a local business database."""
 
 
 def tool_contract_digest(tools: Sequence[Tool]) -> str:
@@ -269,7 +286,9 @@ def _tool_contract(tool: Tool) -> dict[str, Any]:
     }
 
 
-def validate_module(module: BusinessModule) -> BusinessModule:
+def validate_module(
+    module: BusinessModule, *, require_target_identity: bool = True,
+) -> BusinessModule:
     """Fail startup when session binding would invalidate persisted tool calls."""
     if type(module.api_version) is not int or module.api_version != PLUGIN_API_VERSION:
         raise PluginApiVersionError(
@@ -288,6 +307,8 @@ def validate_module(module: BusinessModule) -> BusinessModule:
             raise ValueError(f"write tool {tool.name!r} must accept client_token")
     if write_tools:
         module.reconciler_for(validation_context, required=True)
+        if require_target_identity and module.target_identity is None:
+            raise PluginTargetIdentityError("write plugins must declare target_identity")
     return module
 
 

@@ -47,10 +47,12 @@ from erpilot_api.modules import (
     BusinessRuntimeFeatures,
     BusinessSessionContext,
     ModuleBindingError,
+    _LocalOrderModule,
     validate_module,
 )
 from erpilot_api.run_store import RunStore
 from erpilot_api.service import ChatService, RunFinished, SessionError
+from erpilot_api.trace_policy import TracePolicy
 
 DEFAULT_TRACE_DIR = Path("traces")
 logger = logging.getLogger(__name__)
@@ -120,6 +122,7 @@ def create_app(
     auth_store: AuthStore | None = None,
     business_module: BusinessModule | None = None,
     framework_only: bool = False,
+    full_trace: bool = False,
 ) -> FastAPI:
     """应用工厂：测试注入 mock 的 LLMClient 工厂、临时 trace 目录与工具集。"""
     if scripted_demo and client_factory is None:
@@ -154,7 +157,10 @@ def create_app(
         business_module = create_order_module(session_erp_tools)
         session_erp_tools = None
     if business_module is not None:
-        validate_module(business_module)
+        validate_module(
+            business_module,
+            require_target_identity=not isinstance(business_module, _LocalOrderModule),
+        )
         resolved_tools = list(business_module.tools)
         env_gate = business_module.approval_gate
         if any(tool.risk is not None for tool in resolved_tools) and approval_gate is None:
@@ -191,15 +197,18 @@ def create_app(
     if business_module is not None:
         manifest = business_module.manifest()
         instance = os.getenv("ERPILOT_INSTANCE_ID", "").strip() or manifest["name"]
-        session_binding = json.dumps(
-            [instance, manifest["name"], manifest["recovery_version"],
-             manifest["recovery_contract"]],
-            ensure_ascii=False, separators=(",", ":"),
-        )
+        binding = [instance, manifest["name"], manifest["recovery_version"],
+                   manifest["recovery_contract"]]
+        if has_write_tools and business_module._target_binding is not None:
+            binding.append(business_module._target_binding)
+        session_binding = json.dumps(binding, ensure_ascii=False, separators=(",", ":"))
+    trace_directory = trace_dir or DEFAULT_TRACE_DIR
+    trace_policy = TracePolicy.from_env(full_trace=full_trace)
     service = ChatService(
         client_factory=client_factory or (lambda: LLMClient(LLMConfig.from_env())),
         model=model,
-        trace_dir=trace_dir or DEFAULT_TRACE_DIR,
+        trace_dir=trace_directory,
+        trace_include_content=trace_policy.include_content,
         tools=resolved_tools,
         approval_gate=approval_gate or env_gate,
         checkpointer=checkpointer,
@@ -260,6 +269,7 @@ def create_app(
                     )
                 if business_module is not None and business_module.lifespan is not None:
                     await resources.enter_async_context(business_module.lifespan())
+                await resources.enter_async_context(trace_policy.retention(trace_directory))
                 yield
         finally:
             if checkpointer is None:
@@ -328,9 +338,15 @@ def create_app(
         )
 
     @app.get("/api/sessions/{session_id}/state")
-    async def session_state(session_id: str, request: Request):
+    async def session_state(
+        session_id: str, request: Request,
+        history_limit: int | None = Query(default=None, ge=1, le=100),
+        before_turn: int | None = Query(default=None, ge=0),
+    ):
         try:
-            return await service.session_state(session_id)
+            return await service.session_state(
+                session_id, history_limit=history_limit, before_turn=before_turn,
+            )
         except SessionError as exc:
             # A fresh local session may not exist yet; existing/owned sessions fail closed.
             if (auth_store is None and exc.code == "session_not_found"
@@ -423,8 +439,10 @@ def create_app(
         return event_response(session_id, service.stream_retry(session_id))
 
     @app.post("/api/sessions/{session_id}/cancel", dependencies=execution_dependencies)
-    async def cancel_session(session_id: str) -> dict[str, Any]:
-        return await service.cancel_session(session_id)
+    async def cancel_session(
+        session_id: str, history_limit: int | None = Query(default=None, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return await service.cancel_session(session_id, history_limit=history_limit)
 
     @app.get("/api/runs/{run_id}/events")
     def run_events(run_id: str, after_seq: int = Query(default=0, ge=0)):

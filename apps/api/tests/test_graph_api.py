@@ -89,14 +89,14 @@ async def test_disconnected_approval_survives_service_reconstruction(tmp_path):
     saver, executed = InMemorySaver(), []
     pending, kwargs = await pending_service(tmp_path, saver, executed)
     service = ChatService(**kwargs, run_store=RunStore(tmp_path / "runs.db"))
-    state = await service.session_state("s1")
+    state = await service.session_state("s1", history_limit=1)
     assert state["status"] == "waiting_approval"
     assert state["pending_approvals"][0]["arguments"] == pending.arguments
     assert not service.respond_approval(pending.pending_id, ApprovalDecision(True))
     events = [e async for e in service.stream_resume("s1", pending.pending_id, True)]
     assert events[-1].completed
     assert executed == [pending.arguments]
-    state = await service.session_state("s1")
+    state = await service.session_state("s1", history_limit=1)
     assert state["pending_approvals"] == []
     assert state["tool_results"][0]["call_id"] == pending.call_id
     assert state["tool_results"][0]["ok"] is True

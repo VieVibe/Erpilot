@@ -63,6 +63,16 @@ HTTP 接受不代表业务成功，业务结果仍查图状态和 ERP 幂等记�
 （`pg_dump` 或停机后的卷备份）；恢复时两份使用同一备份窗口。只恢复其中一类状态不能证明业务可继续执行。
 账号库同样是敏感数据，不能随源码包分发。
 
+## Trace 内容与保留期限
+
+API 默认使用 `ERPILOT_TRACE_MODE=metadata`。JSONL、意图诊断和配置的 Trace sink
+保留运行标识、事件、耗时、用量、结果状态和错误类型。排查时可显式设置
+`ERPILOT_TRACE_MODE=full`，完整模式会记录会话消息、工具参数和结果。命令行离线验收显式生成完整的可回放 trace。
+
+`ERPILOT_TRACE_RETENTION_DAYS` 默认 30 天。API 启动时及之后每天按文件修改时间清理过期的
+`api-*.jsonl` 和对应意图诊断文件。原有无 `api-` 前缀的记录按原归档流程处理。
+外部 Trace sink 的保留期限在对应服务中配置。
+
 ## 显式使用真实模型
 
 复制 `.env.example` 为 `.env`。要用真实模型运行订单示例，在 `.env` 设置 `ERPILOT_MODULE=order-example` 并配置模型密钥。使用政策检索时另配嵌入密钥。配置后运行：

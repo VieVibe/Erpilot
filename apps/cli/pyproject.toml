@@ -6,11 +6,12 @@ requires-python = ">=3.12"
 dependencies = [
     "erpilot-api",
     "agent-core",
-    "mcp-erp",
-    "erp-store",
     "rich>=13",
     "typer>=0.12",
 ]
+
+[project.optional-dependencies]
+order-example = ["mcp-erp"]
 
 [project.scripts]
 erpilot = "erpilot_cli.main:main"
@@ -19,7 +20,6 @@ erpilot = "erpilot_cli.main:main"
 erpilot-api = { workspace = true }
 agent-core = { workspace = true }
 mcp-erp = { workspace = true }
-erp-store = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

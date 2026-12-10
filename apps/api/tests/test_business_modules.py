@@ -174,6 +174,134 @@ async def test_other_module_or_instance_cannot_resume_and_original_can(tmp_path,
     assert (await reconciler.lookup("submit_expense", arguments, token)).status == "found"
 
 
+@pytest.mark.parametrize(("instance_id", "legacy_manifest"), [
+    (None, False), ("test-gateway", False), ("test-gateway", True),
+])
+async def test_expense_approval_cannot_move_to_another_target(
+    tmp_path, monkeypatch, instance_id, legacy_manifest,
+):
+    if instance_id is None:
+        monkeypatch.delenv("ERPILOT_INSTANCE_ID", raising=False)
+    else:
+        monkeypatch.setenv("ERPILOT_INSTANCE_ID", instance_id)
+    if legacy_manifest:
+        manifest = BusinessModule.manifest
+
+        def legacy_summary(module):
+            summary = manifest(module)
+            summary.pop("target_binding", None)
+            return summary
+
+        monkeypatch.setattr(BusinessModule, "manifest", legacy_summary)
+    saver = InMemorySaver()
+
+    def host(name):
+        module = create_module(
+            base_url=f"http://127.0.0.1/{name}", writes=True,
+            transport=httpx2.ASGITransport(backend_app(tmp_path / f"{name}.db")),
+        )
+        return create_app(
+            business_module=module, checkpointer=saver, auth_enabled=False,
+            run_store_path=tmp_path / "runs.db", trace_dir=tmp_path / "trace",
+            client_factory=lambda: make_client(expense_llm),
+        )
+
+    original = host("original")
+    stream = original.state.service.stream_run("shared", "submit expense")
+    async for event in stream:
+        if isinstance(event, ApprovalPending):
+            pending = event
+            await stream.aclose()
+            break
+
+    switched = host("switched")
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(switched), base_url="http://host",
+    ) as client:
+        response = await client.post("/api/chat/approve/stream", json={
+            "session_id": "shared", "pending_id": pending.pending_id, "approved": True,
+        })
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "module_binding_mismatch"
+    for app in (original, switched):
+        adapter = app.state.business_module.reconciler("shared")
+        result = await adapter.lookup(
+            "submit_expense", pending.arguments, pending.arguments["client_token"],
+        )
+        assert result.status == "absent"
+
+
+def test_http_target_identity_is_stable_during_credential_rotation():
+    original = create_module(base_url="https://example.test/erp/", service_token="original")
+    rotated = create_module(base_url="https://example.test/erp", service_token="rotated")
+    other = create_module(base_url="https://example.test/other", service_token="rotated")
+
+    digest = original.manifest()["target_binding"]
+    assert digest == rotated.manifest()["target_binding"]
+    assert digest != other.manifest()["target_binding"]
+    assert len(digest) == 64
+    assert "example.test" not in json.dumps(original.manifest())
+
+
+def test_declared_target_identity_preserves_opaque_ids():
+    backend = create_module(writes=True)
+    first = replace(backend, target_identity="org")
+    second = replace(backend, target_identity="org ")
+    assert first.manifest()["target_binding"] != second.manifest()["target_binding"]
+
+
+@pytest.mark.parametrize("same_run_store", [True, False])
+async def test_pending_approval_without_target_binding_cannot_resume(
+    tmp_path, same_run_store,
+):
+    saver = InMemorySaver()
+    module = create_module(
+        writes=True, transport=httpx2.ASGITransport(backend_app(tmp_path / "expenses.db")),
+    )
+
+    def host(database):
+        return create_app(
+            business_module=module, checkpointer=saver, auth_enabled=False,
+            run_store_path=tmp_path / database, trace_dir=tmp_path / "trace",
+            client_factory=lambda: make_client(expense_llm),
+        )
+
+    previous = host("first.db")
+    service = previous.state.service
+    parts = json.loads(service._session_binding)
+    service._session_binding = json.dumps(parts[:4], separators=(",", ":"))
+    stream = service.stream_run("legacy", "submit expense")
+    async for event in stream:
+        if isinstance(event, ApprovalPending):
+            pending = event
+            await stream.aclose()
+            break
+
+    current = host("first.db" if same_run_store else "second.db")
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(current), base_url="http://host",
+    ) as client:
+        response = await client.post("/api/chat/approve/stream", json={
+            "session_id": "legacy", "pending_id": pending.pending_id, "approved": True,
+        })
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "module_binding_mismatch"
+
+
+async def test_external_writes_require_a_target_identity(monkeypatch):
+    module = replace(create_module(writes=True), target_identity=None)
+    point = SimpleNamespace(name="test-expense", load=lambda: lambda: module)
+    monkeypatch.setattr("erpilot_api.modules.entry_points", lambda **kwargs: [point])
+    with pytest.raises(ValueError, match="target_identity"):
+        await load_module("test-expense")
+
+
+def test_embedded_write_module_with_hooks_still_requires_target_identity(tmp_path):
+    module = replace(create_module(writes=True), target_identity=None, order_hooks=object())
+    with pytest.raises(ValueError, match="target_identity"):
+        create_app(business_module=module, trace_dir=tmp_path, checkpointer=InMemorySaver())
+
+
 async def test_unbound_legacy_history_can_be_viewed_but_cannot_run_a_plugin(tmp_path):
     saver = InMemorySaver()
     legacy = create_app(
@@ -311,6 +439,7 @@ async def test_authenticated_module_receives_verified_identity_and_fails_closed(
 
     module = BusinessModule(
         name="identity", title="Identity", instructions="Test identity binding.",
+        target_identity="test-identity-backend",
         tools=[read, write], for_context=tools_for, reconciler_for_context=Reconciler,
     )
     database = tmp_path / "runs.db"

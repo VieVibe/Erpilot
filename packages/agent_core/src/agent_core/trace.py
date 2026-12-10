@@ -58,6 +58,10 @@ from agent_core.llm import TextDelta, ToolCall, Usage
 from agent_core.prices import cost_of
 
 TRACE_VERSION = 1
+_METADATA_FIELDS = {
+    "type", "v", "run_id", "model", "ts", "step", "steps", "usage", "cost", "duration_ms",
+    "pending_id", "risk", "ok", "approved", "completed", "error_type",
+}
 
 
 def _now() -> str:
@@ -85,9 +89,13 @@ class JsonlTraceRecorder:
     先写本地再转发，观测管道故障不反噬业务链路。
     """
 
-    def __init__(self, path: Path, model: str, sinks: Sequence[TraceSink] = ()) -> None:
+    def __init__(
+        self, path: Path, model: str, sinks: Sequence[TraceSink] = (), *,
+        include_content: bool = True,
+    ) -> None:
         self._path = path
         self._model = model
+        self._include_content = include_content
         self._sinks = list(sinks)
 
     async def run(
@@ -104,6 +112,10 @@ class JsonlTraceRecorder:
         with self._path.open("a", encoding="utf-8") as f:
 
             def write(record: dict) -> None:
+                if not self._include_content:
+                    record = {
+                        key: value for key, value in record.items() if key in _METADATA_FIELDS
+                    }
                 f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
                 f.flush()
                 for sink in self._sinks:
@@ -116,7 +128,7 @@ class JsonlTraceRecorder:
                     "run_id": run_id,
                     "model": self._model,
                     "ts": _now(),
-                    "messages": copy.deepcopy(messages),
+                    "messages": copy.deepcopy(messages) if self._include_content else None,
                 }
             )
             step = 0
@@ -130,7 +142,8 @@ class JsonlTraceRecorder:
                             step_text.clear()
                             write({"type": "step_start", "run_id": run_id, "step": s, "ts": _now()})
                         case TextDelta(text=text):
-                            step_text.append(text)
+                            if self._include_content:
+                                step_text.append(text)
                         case ReasoningDelta():
                             pass  # 思考默认不保存（设计 5.1/5.3）
                         case StepEnd(step=s, usage=usage, duration_ms=ms):
@@ -228,7 +241,9 @@ class JsonlTraceRecorder:
                                     "usage": _usage_dict(usage),
                                     "cost": cost_of(self._model, usage),
                                     "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-                                    "messages": copy.deepcopy(messages),
+                                    "messages": (
+                                        copy.deepcopy(messages) if self._include_content else None
+                                    ),
                                 }
                             )
                     yield event
@@ -238,7 +253,8 @@ class JsonlTraceRecorder:
                         "type": "run_error",
                         "run_id": run_id,
                         "ts": _now(),
-                        "error": f"{type(exc).__name__}: {exc}",
+                        "error_type": type(exc).__name__,
+                        "error": f"{type(exc).__name__}: {exc}" if self._include_content else None,
                         "duration_ms": round((time.perf_counter() - started) * 1000, 1),
                     }
                 )
@@ -273,7 +289,7 @@ def format_transcript(records: Sequence[dict], *, max_chars: int = 600) -> str:
         kind = r.get("type")
         if kind == "run_start":
             lines.append(f"== run {r['run_id']} · {r['model']} · {r['ts']} ==")
-            for m in r.get("messages", []):
+            for m in r.get("messages") or ():
                 if m.get("role") == "user":
                     lines.append(f"[用户] {_shorten(m['content'], max_chars)}")
         elif kind == "step_start":
@@ -289,24 +305,25 @@ def format_transcript(records: Sequence[dict], *, max_chars: int = 600) -> str:
             )
             if r.get("text"):
                 lines.append(f"[模型] {_shorten(r['text'], max_chars)}")
-        elif kind == "rendered_answer":
+        elif kind == "rendered_answer" and r.get("text"):
             lines.append(f"[程序答复] {_shorten(r['text'], max_chars)}")
         elif kind == "tool_call":
             mark = "✓" if r.get("ok") else "✗"
-            lines.append(
-                f"[工具{mark}] {r['name']}({_shorten(r.get('arguments', ''), 200)})"
-                f" → {_shorten(r.get('content', ''), max_chars)}（{r['duration_ms']:.0f}ms）"
-            )
+            label = f"[工具{mark}]"
+            if "name" in r:
+                label += (f" {r['name']}({_shorten(r.get('arguments', ''), 200)})"
+                          f" → {_shorten(r.get('content', ''), max_chars)}")
+            lines.append(f"{label}（{r['duration_ms']:.0f}ms）")
         elif kind == "approval_pending":
             lines.append(
-                f"[待审批] {r['tool']}（{r.get('risk', '')}）"
+                f"[待审批] {r.get('tool', '审批请求')}（{r.get('risk', '')}）"
                 f"{_shorten(json.dumps(r.get('arguments', {}), ensure_ascii=False), 200)}"
                 " —— 等待人工决策"
             )
         elif kind == "approval_resolved":
             mark = "✓ 批准" if r.get("approved") else "✗ 拒绝"
             reason = f"：{r['reason']}" if r.get("reason") else ""
-            lines.append(f"[审批{mark}] {r['tool']}{reason}")
+            lines.append(f"[审批{mark}] {r.get('tool', '审批请求')}{reason}")
         elif kind == "run_end":
             usage = r.get("usage") or {}
             cost = r.get("cost")
@@ -316,7 +333,7 @@ def format_transcript(records: Sequence[dict], *, max_chars: int = 600) -> str:
                 + f" · {r['duration_ms']:.0f}ms =="
             )
         elif kind == "run_error":
-            lines.append(f"!! 异常：{r['error']}")
+            lines.append(f"!! 异常：{r.get('error') or r.get('error_type', '运行失败')}")
     return "\n".join(lines)
 
 

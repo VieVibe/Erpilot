@@ -108,8 +108,8 @@ uv run --env-file .env --package rag python -m rag build
 完全相同才可使用 `rag refresh`。离线演示在内存生成自己的关键词向量，不消费这个真实索引。
 
 ```sh
-uv run erpilot chat "查询商品 A1001 的库存"
-uv run erpilot chat --writes "给商品 A1001 入库 5 件"
+uv run --package erpilot-cli --extra order-example erpilot chat "查询商品 A1001 的库存"
+uv run --package erpilot-cli --extra order-example erpilot chat --writes "给商品 A1001 入库 5 件"
 uv run erpilot replay traces/某个文件.jsonl
 uv run --package mcp-erp python -m mcp_erp serve
 ```
@@ -119,6 +119,13 @@ uv run --package mcp-erp python -m mcp_erp serve
 候选预算独立于普通聊天，配置与关闭见[使用指南](semantic-parsing.md)。离线演示仍免付费；
 新真实验收另建报告，不覆盖旧冻结批次。
 [意图分析范围](intent-analysis.md) · [模型评测门槛](eval-quality-gates.md)。
+
+## 工作台会话恢复
+
+工作台默认恢复最近 20 轮，通过「加载更早消息」按需查看之前的对话。
+调用 `GET /api/sessions/{session_id}/state` 时可传 `history_limit`（1 到 100）。
+返回的 `history_before` 可作为下一次请求的 `before_turn`，值为 `null` 时已到会话开头。
+仅有展示记录的旧会话按记录顺序分页。省略分页参数时返回完整历史。审批状态和事件游标来自当前运行。
 
 ## 常见问题
 

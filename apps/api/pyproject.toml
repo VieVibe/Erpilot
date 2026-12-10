@@ -5,6 +5,7 @@ description = "FastAPI 服务：agent 宿主、会话管理、SSE 流式接口"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    "httpx2>=2.13",
     "sse-starlette>=2",
     "uvicorn[standard]>=0.30",
     "agent-core",

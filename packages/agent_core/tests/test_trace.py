@@ -242,3 +242,13 @@ async def test_recorder_writes_approval_records(tmp_path: Path) -> None:
 
     transcript = format_transcript(records)
     assert "待审批" in transcript and "拒绝" in transcript
+
+
+
+def test_metadata_approval_records_can_be_replayed():
+    records = [
+        {"type": "approval_pending", "pending_id": "p", "risk": "single_confirm"},
+        {"type": "approval_resolved", "pending_id": "p", "approved": True},
+    ]
+    output = format_transcript(records)
+    assert "待审批" in output and "批准" in output

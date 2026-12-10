@@ -234,7 +234,9 @@ def demo_client(sku: str = "A1001"):
     return LLMClient(config, client=client)
 
 
-async def create_demo_app(db: Path, trace_dir: Path, *, persistent=False, auth_enabled=False):
+async def create_demo_app(
+    db: Path, trace_dir: Path, *, persistent=False, auth_enabled=False, full_trace=False,
+):
     """浏览器与命令行共用同一 API、会话隔离和持久化投影。"""
     provider = await SessionErpTools.create(
         db, writes=True, gate=StreamApprovalGate(), policy_resolver=demo_policy_resolver(),
@@ -245,5 +247,5 @@ async def create_demo_app(db: Path, trace_dir: Path, *, persistent=False, auth_e
         run_store_path=db.with_name(f"{db.stem}-runs.db"), session_erp_tools=provider,
         checkpointer=None if persistent else InMemorySaver(), scripted_demo=True,
         persistent_demo=persistent,
-        auth_enabled=auth_enabled,
+        auth_enabled=auth_enabled, full_trace=full_trace,
     )

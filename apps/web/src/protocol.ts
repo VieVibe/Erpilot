@@ -255,6 +255,7 @@ export interface SessionState {
   messages: SessionMessage[];
   pending_approvals: ApprovalPendingPayload[];
   tool_results: SessionToolResult[];
+  history_before?: number | null;
   pending_reconciliation?: ReconciliationPendingPayload | null;
   run_id?: string;
   last_seq?: number;
@@ -307,8 +308,15 @@ async function responseError(resp: Response): Promise<ApiError> {
 
 export async function loadSessionState(
   sessionId: string, signal?: AbortSignal, allowMissing = false,
+  history?: { limit: number; beforeTurn?: number },
 ): Promise<SessionState | null> {
-  const resp = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/state`, {
+  const query = new URLSearchParams();
+  if (history) {
+    query.set("history_limit", String(history.limit));
+    if (history.beforeTurn !== undefined) query.set("before_turn", String(history.beforeTurn));
+  }
+  const suffix = query.size ? `?${query}` : "";
+  const resp = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/state${suffix}`, {
     signal, headers: allowMissing ? { 'X-Erpilot-Allow-Missing': '1' } : undefined,
   });
   if (resp.status === 204 && allowMissing) return null;
@@ -319,6 +327,11 @@ export async function loadSessionState(
       !("pending_approvals" in data) || !Array.isArray(data.messages) ||
       !Array.isArray(data.pending_approvals) || !("tool_results" in data) ||
       !Array.isArray(data.tool_results)) throw new Error("会话状态格式无效");
+  if ("history_before" in data && data.history_before !== null &&
+      (typeof data.history_before !== "number" || !Number.isSafeInteger(data.history_before) ||
+        data.history_before < 1)) {
+    throw new Error("会话历史游标无效");
+  }
   return data as SessionState;
 }
 
@@ -348,8 +361,11 @@ export async function* streamRunEvents(
   yield* readSSE(resp);
 }
 
-export async function cancelSession(sessionId: string): Promise<SessionState> {
-  const resp = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+export async function cancelSession(
+  sessionId: string, historyLimit?: number,
+): Promise<SessionState> {
+  const query = historyLimit === undefined ? "" : `?history_limit=${historyLimit}`;
+  const resp = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/cancel${query}`, {
     method: "POST",
   });
   if (!resp.ok) throw await responseError(resp);

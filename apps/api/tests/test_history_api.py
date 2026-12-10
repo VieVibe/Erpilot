@@ -65,3 +65,86 @@ async def test_default_application_has_empty_history(tmp_path):
         response = await client.get("/api/sessions")
         assert response.status_code == 200
         assert response.json() == {"items": [], "has_more": False}
+
+
+
+async def test_session_state_pages_history_and_matching_presentation(tmp_path):
+    path = tmp_path / "runs.db"
+    store = RunStore(path)
+    messages = []
+    for index, question in enumerate(["第一轮", "重复问题", "重复问题", "最新轮"]):
+        run_id = store.create_run("paged", question, messages, None)
+        events = [
+            ("user_message", {"text": question, "user_index": index}),
+            ("delta", {"text": f"展示 {index}"}),
+            ("done", {"completed": True}),
+        ]
+        store.append_presentation_events([
+            {
+                "event_id": f"{run_id}:{seq}", "run_id": run_id, "session_id": "paged",
+                "segment_id": "0", "type": kind, "payload": payload,
+            }
+            for seq, (kind, payload) in enumerate(events, start=1)
+        ])
+        messages += [
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": f"答复 {index}"},
+        ]
+        store.finish_run(run_id, messages, f"答复 {index}")
+
+    app = create_app(
+        tools=[], trace_dir=tmp_path, run_store_path=path, checkpointer=InMemorySaver()
+    )
+    url = "/api/sessions/paged/state"
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app), base_url="http://test",
+    ) as client:
+        full = (await client.get(url)).json()
+        assert full["messages"] == messages
+        assert "history_before" not in full
+        recent = (await client.get(url, params={"history_limit": 2})).json()
+        assert recent["messages"] == messages[4:]
+        assert recent["history_before"] == 2
+        assert recent["run_id"] == full["run_id"]
+        assert recent["last_seq"] == full["last_seq"]
+        assert [t["user_index"] for t in recent["presentation"]["turns"]] == [0, 1]
+        assert [t["blocks"][0]["text"] for t in recent["presentation"]["turns"]] == [
+            "展示 2", "展示 3",
+        ]
+        older = (await client.get(url, params={"history_limit": 2, "before_turn": 2})).json()
+        assert older["messages"] == messages[:4]
+        assert older["history_before"] is None
+        assert [t["blocks"][0]["text"] for t in older["presentation"]["turns"]] == [
+            "展示 0", "展示 1",
+        ]
+        assert (await client.get(url, params={"history_limit": 0})).status_code == 422
+
+    assert store.get_session("paged")["history"] == messages
+
+
+
+async def test_journal_only_history_is_also_paged(tmp_path):
+    path = tmp_path / "runs.db"
+    store = RunStore(path)
+    for label in ("first", "second", "third"):
+        run_id = store.create_run("journal-only", label, [], None)
+        store.append_presentation_events([{
+            "event_id": run_id, "run_id": run_id, "session_id": "journal-only",
+            "segment_id": "0", "type": "user_message", "payload": {"text": label, "user_index": 0},
+        }])
+        store.fail_run(run_id, "checkpoint unavailable")
+
+    app = create_app(
+        tools=[], trace_dir=tmp_path, run_store_path=path, checkpointer=InMemorySaver()
+    )
+    async with httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app), base_url="http://test",
+    ) as client:
+        url = "/api/sessions/journal-only/state"
+        recent = (await client.get(url, params={"history_limit": 1})).json()
+        assert recent["messages"] == []
+        assert recent["history_before"] == 2
+        assert [t["user_text"] for t in recent["presentation"]["turns"]] == ["third"]
+        older = (await client.get(url, params={"history_limit": 2, "before_turn": 2})).json()
+        assert older["history_before"] is None
+        assert [t["user_text"] for t in older["presentation"]["turns"]] == ["first", "second"]

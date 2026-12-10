@@ -71,7 +71,7 @@ class LangfuseTraceSink:
             if parent is None:
                 return
             span = parent.span(
-                name=f"tool:{record.get('name')}",
+                name=f"tool:{record['name']}" if "name" in record else "tool",
                 input=record.get("arguments"),
                 output=record.get("content"),
                 metadata={
@@ -82,7 +82,7 @@ class LangfuseTraceSink:
             span.end()
         elif kind == "approval_pending" and self._trace is not None:
             span = self._trace.span(
-                name=f"approval:{record.get('tool')}",
+                name=f"approval:{record['tool']}" if "tool" in record else "approval",
                 input=record.get("arguments"),
                 metadata={"risk": record.get("risk"), "call_id": record.get("call_id")},
             )
@@ -134,7 +134,9 @@ class LangfuseTraceSink:
             self._end_step_span()
             self._trace = None
         elif kind == "run_error" and self._trace is not None:
-            self._trace.update(level="ERROR", status_message=record.get("error"))
+            self._trace.update(
+                level="ERROR", status_message=record.get("error") or record.get("error_type"),
+            )
             self._end_step_span()
             self._trace = None
 

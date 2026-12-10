@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import "./App.css";
 import { useIdentity } from './AuthBoundary';
 import { apiFetch, createOwnedSession, sessionStorageKeys, type AuthUser } from './auth-client.js';
@@ -27,6 +27,7 @@ import {
   type AssistantTurn,
   type RestoreState,
   type Turn,
+  type VisibleHistory,
   applyTurnEvent,
   acceptEventCursor,
   canSendMessage,
@@ -34,6 +35,7 @@ import {
   isAssistantTurn,
   isTerminalPhase,
   markDisconnected,
+  mergeHistoryPage,
   newAssistantTurn,
 } from "./session";
 import { AssistantMessage } from "./components/AssistantMessage";
@@ -93,6 +95,10 @@ function isConflict(error: unknown): error is ApiError {
   );
 }
 
+const HISTORY_PAGE_SIZE = 20;
+const EMPTY_VISIBLE_HISTORY: VisibleHistory = { turns: [], before: undefined, expanded: false };
+const IDLE_HISTORY_REQUEST = { loading: false, error: "" };
+
 export default function App() {
   const identity = useIdentity();
   const { current: storageCurrentKey, fresh: storageFreshKey } = sessionStorageKeys(identity);
@@ -101,7 +107,14 @@ export default function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [businessOpen, setBusinessOpen] = useState(() => window.matchMedia("(min-width: 1200px)").matches);
   const [businessTab, setBusinessTab] = useState("drafts");
-  const [turns, setTurns] = useState<Turn[]>([]);
+  const [history, setHistory] = useState(EMPTY_VISIBLE_HISTORY);
+  const { turns, before: historyBefore } = history;
+  const [historyRequest, setHistoryRequest] = useState(IDLE_HISTORY_REQUEST);
+  const setTurns = useCallback((update: SetStateAction<Turn[]>) => {
+    setHistory(previous => ({
+      ...previous, turns: typeof update === "function" ? update(previous.turns) : update,
+    }));
+  }, []);
   const [input, setInput] = useState("");
   const [status, setStatus] = useState<string>("");
   const [runtimeLabel, setRuntimeLabel] = useState("数据源未确认");
@@ -339,12 +352,15 @@ export default function App() {
         : snapshot.status === "running" ? "任务仍在执行，正在同步状态…" : "");
       // 活跃连接正在流式更新当前轮次：快照不覆盖 turns，避免正文/工具重复
       if (!liveConnection.current) {
-        setTurns(hydrateTurns(snapshot));
+        const recent = { turns: hydrateTurns(snapshot), before: snapshot.history_before,
+          expanded: false };
+        setHistory(previous => mergeHistoryPage(previous, recent));
       }
       localStorage.removeItem(storageFreshKey);
       setRestoreState("ready");
     } else {
-      setTurns([]);
+      setHistory(EMPTY_VISIBLE_HISTORY);
+      setHistoryRequest(IDLE_HISTORY_REQUEST);
       setPendingApprovals([]);
       setPendingReconciliation(null);
       setActiveRunId(null);
@@ -361,7 +377,9 @@ export default function App() {
     const fresh = isFreshSession(sessionId, identity);
     setRestoreState("loading");
     try {
-      const snapshot = await loadSessionState(sessionId, signal, fresh);
+      const snapshot = await loadSessionState(sessionId, signal, fresh, {
+        limit: HISTORY_PAGE_SIZE,
+      });
       if (signal?.aborted || !sessionRequests.current.isCurrent(ticket)) return;
       if (snapshot && snapshot.session_id !== sessionId) throw new Error('会话状态与所选会话不匹配');
       setError('');
@@ -375,6 +393,35 @@ export default function App() {
       throw e;
     }
   }, [applySnapshot]);
+
+  const loadOlderHistory = async () => {
+    const before = historyBefore;
+    if (before == null || historyRequest.loading || restoreState !== "ready") return;
+    const sessionId = sessionIdRef.current;
+    const ticket = sessionRequests.current.capture();
+    setHistoryRequest({ loading: true, error: "" });
+    try {
+      const page = await loadSessionState(sessionId, undefined, false, {
+        limit: HISTORY_PAGE_SIZE, beforeTurn: before,
+      });
+      if (!sessionRequests.current.isCurrent(ticket)) return;
+      const next = page?.history_before;
+      if (!page || page.session_id !== sessionId || next === undefined ||
+          (next !== null && next >= before)) {
+        throw new Error("会话历史分页无效，请刷新后重试。");
+      }
+      const older = hydrateTurns({ ...page, pending_approvals: [], status: "completed" });
+      setHistory(previous => previous.before === before
+        ? { turns: [...older, ...previous.turns], before: next, expanded: true }
+        : previous);
+      setHistoryRequest(IDLE_HISTORY_REQUEST);
+    } catch (error) {
+      if (sessionRequests.current.isCurrent(ticket)) {
+        setHistoryRequest({ loading: false,
+          error: error instanceof Error ? error.message : "加载更早消息失败" });
+      }
+    }
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -561,7 +608,7 @@ export default function App() {
     setBusy(true);
     setError("");
     try {
-      const snapshot = await cancelSession(sessionIdRef.current);
+      const snapshot = await cancelSession(sessionIdRef.current, HISTORY_PAGE_SIZE);
       if (sessionRequests.current.isCurrent(ticket)) applySnapshot(snapshot);
     } catch (e) {
       if (!sessionRequests.current.isCurrent(ticket)) return;
@@ -589,7 +636,8 @@ export default function App() {
     operationSnapshots.current.clear();setApprovalOperations({});
     setDrafts([]);setApprovalDrafts({});setDraftsError('');setDraftsLoading(false);
     if (draftsEnabled) void refreshDrafts();
-    setTurns([]);
+    setHistory(EMPTY_VISIBLE_HISTORY);
+    setHistoryRequest(IDLE_HISTORY_REQUEST);
     setPendingApprovals([]);
     setPendingReconciliation(null);
     setActiveRunId(null);
@@ -611,7 +659,8 @@ export default function App() {
     draftRequest.current++;
     operationSnapshots.current.clear();lastSeqByRun.current.clear();
     approvalInFlight.current.clear();setSubmittingApprovals(new Set());
-    setTurns([]);setInput('');setStatus('');setError('');
+    setHistory(EMPTY_VISIBLE_HISTORY);setHistoryRequest(IDLE_HISTORY_REQUEST);
+    setInput('');setStatus('');setError('');
     setPendingApprovals([]);setPendingReconciliation(null);setActiveRunId(null);
     setSessionStatus(null);setInterrupted(false);
     setDrafts([]);setApprovalDrafts({});setApprovalOperations({});
@@ -801,6 +850,11 @@ export default function App() {
             { key: 'quote', icon: <FileTextOutlined />, label: '整理报价', description: '核对价格与商品数量' },
           ] : []} onItemClick={({ data }) => setInput(businessModule?.suggestions.length ? businessModule.suggestions[Number(data.key)] : scriptedDemo ? DEMO_PROMPTS[String(data.key)] : data.key === 'order' ? '帮我查询订单：' : data.key === 'stock' ? '帮我查询商品库存，SKU：' : '帮我整理商品报价，商品与数量：')} />
         </div>}
+        {historyBefore != null && <Button size="small" loading={historyRequest.loading}
+          disabled={restoreState !== 'ready'} onClick={() => void loadOlderHistory()}>
+          加载更早消息
+        </Button>}
+        {historyRequest.error && <Alert type="error" showIcon title={historyRequest.error} />}
         {turns.map((turn, i) => turn.role === 'user' ? <Bubble key={i} className="user-message" placement="end" content={turn.text} /> :
           <AssistantMessage key={i} turn={turn} assistantName={draftsEnabled ? '掌柜助手' : undefined} now={now} live={busy} stalled={stalled}
             submittingApprovals={submittingApprovals} onRespond={(id, approved) => void respondApproval(id, approved)}

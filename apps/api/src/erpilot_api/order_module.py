@@ -13,7 +13,7 @@ from mcp_erp.intent_analysis import INTENT_GUIDANCE
 
 from erpilot_api.draft_routes import ConfirmDraftRequest, register_draft_routes
 from erpilot_api.intent_routes import register_intent_routes
-from erpilot_api.modules import BusinessModule, BusinessRuntimeFeatures, tool_contract_digest
+from erpilot_api.modules import BusinessRuntimeFeatures, _LocalOrderModule, tool_contract_digest
 from erpilot_api.operation_routes import register_operation_routes
 from erpilot_api.service import SessionError
 
@@ -133,7 +133,7 @@ class OrderServiceHooks:
             yield event
 
 
-def create_order_module(provider) -> BusinessModule:
+def create_order_module(provider) -> _LocalOrderModule:
     """Adapt the reference provider through the same module boundary as integrations."""
 
     hooks = OrderServiceHooks(provider)
@@ -165,7 +165,7 @@ def create_order_module(provider) -> BusinessModule:
         replace(tool, description=tool.description.removesuffix("\n" + INTENT_GUIDANCE))
         for tool in provider.tools if tool.name != "resolve_order_items"
     ])
-    return BusinessModule(
+    return _LocalOrderModule(
         name="mini-erp",
         title="订单与库存参考实现",
         instructions=None,

@@ -14,6 +14,46 @@ _TERMINAL_DONE = "done"
 _TERMINAL_ERROR = "error"
 
 
+def history_turn_range(count: int, limit: int, before_turn: int | None) -> range:
+    end = count if before_turn is None else min(count, before_turn)
+    return range(max(0, end - limit), end)
+
+
+def window_history(
+    state: dict[str, Any], limit: int, before_turn: int | None = None,
+) -> range:
+    """Slice the display messages without changing the stored execution history."""
+    messages = state["messages"]
+    offsets = [idx for idx, message in enumerate(messages) if message["role"] == "user"]
+    turns = history_turn_range(len(offsets), limit, before_turn)
+    offsets.append(len(messages))
+    first_message = offsets[turns.start] if turns.start else 0
+    after_message = offsets[turns.stop]
+    selected = messages[first_message:after_message]
+
+    # An earlier result can share an ID with the current pending tool call.
+    visible_results = {}
+    for message in selected:
+        for call in message.get("tool_calls") or ():
+            visible_results.pop(call["id"], None)
+        if message["role"] == "tool" and message.get("tool_call_id"):
+            visible_results[message["tool_call_id"]] = message.get("content")
+    for call_id in _call_ids(messages[after_message:]):
+        visible_results.pop(call_id, None)
+    state["tool_results"] = [
+        result for result in state["tool_results"]
+        if result["call_id"] in visible_results
+        and result["content"] == visible_results[result["call_id"]]
+    ]
+    state["messages"] = selected
+    state["history_before"] = turns.start or None
+    return turns
+
+
+def _call_ids(messages: list[dict[str, Any]]) -> set[str]:
+    return {call["id"] for msg in messages for call in (msg.get("tool_calls") or [])}
+
+
 def build_presentation(events: list[dict[str, Any]]) -> dict[str, Any] | None:
     """按 seq 回放事件，构造 {version, turns, last_seq, updated_at}。
 

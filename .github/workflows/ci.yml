@@ -49,6 +49,41 @@ jobs:
           path: reports/rag/retrieval-ci-smoke.*
           if-no-files-found: ignore
 
+  plugin-wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install Erpilot and Roundup plugin from wheels
+        shell: bash
+        env:
+          ERPILOT_PLUGIN_TEST_DIR: ${{ runner.temp }}/erpilot-plugin-test
+        run: |
+          sandbox="$ERPILOT_PLUGIN_TEST_DIR"
+          uv build --wheel --package agent-core --out-dir "$sandbox/wheels"
+          uv build --wheel --package erpilot-api --out-dir "$sandbox/wheels"
+          uv build --wheel --package erpilot-cli --out-dir "$sandbox/wheels"
+          uv build --wheel examples/roundup-plugin --out-dir "$sandbox/wheels"
+          uv export --quiet --locked --package erpilot-cli --no-dev --no-emit-workspace \
+            --no-hashes --output-file "$sandbox/constraints.txt"
+          uv venv "$sandbox/host"
+          uv pip install --python "$sandbox/host/bin/python" \
+            --constraint "$sandbox/constraints.txt" "$sandbox/wheels/"*.whl
+          "$sandbox/host/bin/python" -c '
+          from importlib.util import find_spec
+          assert all(find_spec(name) is None for name in ("mcp_erp", "erp_store"))
+          '
+          "$sandbox/host/bin/erpilot" plugin list --json | "$sandbox/host/bin/python" -c '
+          import json, sys
+          entries = json.load(sys.stdin)["plugins"]
+          assert any(e["name"] == "roundup" and e["status"] == "registered" for e in entries)
+          '
+          uv venv "$sandbox/roundup"
+          uv pip install --python "$sandbox/roundup/bin/python" 'roundup==2.6.0'
+          "$sandbox/host/bin/python" examples/roundup-plugin/verify.py "$sandbox/roundup/bin"
+
   frontend:
     runs-on: ubuntu-latest
     steps:
@@ -127,7 +162,7 @@ jobs:
   # 配置后按预算熔断跑——只花得起的钱，熔断后余下 case 记失败并照常出报告
   evals:
     runs-on: ubuntu-latest
-    needs: [lint-test, frontend, deployment]
+    needs: [lint-test, plugin-wheel, frontend, deployment]
     env:
       ZHIPU_API_KEY: ${{ secrets.ZHIPU_API_KEY }}
       LLM_BASE_URL: ${{ secrets.LLM_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4/' }}

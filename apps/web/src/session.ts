@@ -418,6 +418,25 @@ function resultStatus(result: ToolFinishedPayload): ToolStatus {
  * 缺少原始事件时只恢复可确定的顺序，不补造耗时、审批过程或思考内容；
  * 已完成历史不带运行光标。
  */
+export interface VisibleHistory {
+  turns: Turn[];
+  before: number | null | undefined;
+  expanded: boolean;
+}
+
+export function mergeHistoryPage(previous: VisibleHistory, recent: VisibleHistory): VisibleHistory {
+  if (!previous.expanded || previous.before === undefined || recent.before === undefined) {
+    return recent;
+  }
+  const keep = (recent.before ?? 0) - (previous.before ?? 0);
+  if (keep <= 0) return recent;
+  let count = 0;
+  const cut = previous.turns.findIndex(turn => turn.role === "user" && count++ === keep);
+  if (cut === -1 && count !== keep) return recent;
+  const older = cut === -1 ? previous.turns : previous.turns.slice(0, cut);
+  return { turns: [...older, ...recent.turns], before: previous.before, expanded: true };
+}
+
 export function hydrateTurns(state: SessionState): Turn[] {
   const turns = hydrateFromMessages(state);
   return hydrateFromPresentation(state, turns) ?? turns;

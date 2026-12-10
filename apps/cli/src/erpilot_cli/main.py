@@ -5,9 +5,9 @@ M3 第 2 周起 CLI 默认经 MCP 桥消费真数据（mcp_erp.server）；--too
 依赖业务包没有问题——agent_core 本体保持纯净。
 
 用法：
-    uv run erpilot chat "订单 123 里买了什么？还有货吗？有货的话报个价"
+    uv run --package erpilot-cli --extra order-example erpilot chat "查询库存"
     uv run erpilot chat --tools demo                 # 假数据演示
-    uv run erpilot chat --writes "给客户 拾光杂货 下单 2 件 A1001"
+    uv run --package erpilot-cli --extra order-example erpilot chat --writes "调整库存"
                                                  # 写工具面：写调用前终端审批（y/n）
     uv run erpilot replay traces/xxx.jsonl
 """
@@ -41,7 +41,6 @@ from agent_core.trace import (
     new_trace_path,
 )
 from langgraph.checkpoint.memory import InMemorySaver
-from mcp_erp import build_agent_tools
 from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Confirm
@@ -71,6 +70,18 @@ def _resolve_tools(
     """
     if mode == "demo":
         return list(DEMO_TOOLS)
+    try:
+        from mcp_erp import build_agent_tools
+    except ModuleNotFoundError as exc:
+        if exc.name != "mcp_erp":
+            raise
+        err_console.print(
+            "订单示例需要安装 erpilot-cli[order-example]。"
+            " 在工作区使用 uv run --package erpilot-cli --extra order-example erpilot chat。",
+            markup=False,
+        )
+        raise typer.Exit(1) from None
+
     try:
         return build_agent_tools(writes=writes, approval_gate=gate)
     except FileNotFoundError as exc:

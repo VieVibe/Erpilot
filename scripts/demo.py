@@ -47,7 +47,7 @@ def database_snapshot(engine):
 
 async def run_scenario(scenario: str, db: Path, output: Path) -> dict:
     seed_demo_database(db)
-    app = await create_demo_app(db, output)
+    app = await create_demo_app(db, output, full_trace=True)
     service = app.state.service
     engine = make_engine(db)
     repo = ErpRepository(engine)

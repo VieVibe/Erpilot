@@ -376,7 +376,7 @@ class OrderIntentAnalyzer:
                                 source, session_id=session_id, request_id="shadow",
                                 previous=previous, resolution=resolution,
                             )
-                            _LOG.info("intent_shadow %s", frame.model_dump_json())
+                            _LOG.info("intent_shadow observed")
                             self.diagnostics.record(session_id, "shadow_analysis", {
                                 "candidate_source": "rules", "frame": frame.model_dump(mode="json"),
                             })

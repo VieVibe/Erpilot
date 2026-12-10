@@ -33,7 +33,7 @@ from agent_core.tools import Tool
 from agent_core.trace import JsonlTraceRecorder, TraceSink, new_trace_path
 
 from erpilot_api.checkpoint import thread_id_for_session
-from erpilot_api.presentation import build_presentation
+from erpilot_api.presentation import build_presentation, history_turn_range, window_history
 from erpilot_api.run_store import RunStore
 
 
@@ -254,6 +254,7 @@ class ChatService:
         session_reconciler_factory=None,
         business_hooks=None,
         trace_sinks: Sequence[TraceSink] | None = None,
+        trace_include_content: bool = False,
         business_instructions: str | None = None,
         session_binding: str | None = None,
     ):
@@ -279,6 +280,7 @@ class ChatService:
         self._intent_semantic = None
         self._approval_ttl_seconds, self._clock = approval_ttl_seconds, clock
         self._sinks = _sinks_from_env() if trace_sinks is None else list(trace_sinks)
+        self._trace_include_content = trace_include_content
         self._client = None
         self._runtime_client = _LazyClient(self._load_client)
         self._locks: dict[str, asyncio.Lock] = {}
@@ -371,7 +373,9 @@ class ChatService:
             return
         self._business_hooks.record_draft_form(self, session_id, draft)
 
-    async def session_state(self, session_id):
+    async def session_state(
+        self, session_id, *, history_limit: int | None = None, before_turn: int | None = None,
+    ):
         snapshot = await self.session_snapshot(session_id)
         if not snapshot.values:
             saved = self._run_store.get_session(session_id) if self._run_store else None
@@ -419,8 +423,30 @@ class ChatService:
             }
         if self._business_hooks is not None:
             self._business_hooks.enrich_state(session_id, state)
-        presentation = self._presentation(session_id)
+        turns = None
+        journal_order = False
+        if history_limit is not None or before_turn is not None:
+            limit = history_limit or 20
+            store = self._run_store
+            if store is not None and not any(m["role"] == "user" for m in state["messages"]):
+                journal_order = True
+                count = store.presentation_turn_count(session_id)
+                turns = history_turn_range(count, limit, before_turn)
+                state["history_before"] = turns.start or None
+            else:
+                turns = window_history(state, limit, before_turn)
+        presentation = self._presentation(session_id, turns, journal_order=journal_order)
         if presentation is not None:
+            if journal_order:
+                for index, turn in enumerate(presentation["turns"]):
+                    turn["user_index"] = index
+            elif turns is not None:
+                page = []
+                for turn in presentation["turns"]:
+                    index = turn["user_index"]
+                    if type(index) is int and index in turns:
+                        page.append({**turn, "user_index": index - turns.start})
+                presentation["turns"] = page
             state["presentation"] = presentation
         if self._run_store is not None:
             latest_run = self._run_store.latest_run(session_id)
@@ -451,12 +477,15 @@ class ChatService:
             prompt += "\n" + CANCELLATION_GUIDANCE
         return prompt
 
-    def _presentation(self, session_id):
+    def _presentation(self, session_id, turns=None, *, journal_order=False):
         """展示投影（设计 5.3）：可选字段，旧客户端忽略；缺失时前端走旧 messages。"""
         if self._run_store is None:
             return None
         try:
-            return build_presentation(self._run_store.read_presentation_events(session_id))
+            events = self._run_store.read_presentation_events(
+                session_id, turns, journal_order=journal_order,
+            )
+            return build_presentation(events)
         except Exception:
             # 投影读不出来不能拖垮状态恢复：回退旧 messages 转换
             return None
@@ -520,7 +549,7 @@ class ChatService:
 
         return release
 
-    async def cancel_session(self, session_id):
+    async def cancel_session(self, session_id, *, history_limit: int | None = None):
         lock = self.lock(session_id)
         if lock.locked():
             raise SessionError(409, "session_busy", "会话已有活动执行，无法取消")
@@ -567,7 +596,7 @@ class ChatService:
                 ) as events:
                     async for _event in events:
                         pass
-        return await self.session_state(session_id)
+        return await self.session_state(session_id, history_limit=history_limit)
 
     async def stream_run(self, session_id, message) -> AsyncIterator[AgentEvent]:
         async with self.lock(session_id):
@@ -725,7 +754,10 @@ class ChatService:
                 and not self._run_store.bind_session(session_id, self._session_binding)):
             self.check_session_binding(session_id)
         trace_path = new_trace_path(self._trace_dir, self._model)
-        recorder = JsonlTraceRecorder(trace_path, self._model, sinks=self._sinks)
+        trace_path = trace_path.with_name(f"api-{trace_path.name}")
+        recorder = JsonlTraceRecorder(
+            trace_path, self._model, sinks=self._sinks, include_content=self._trace_include_content,
+        )
         run_id = None
         if self._run_store:
             saved = self._run_store.get_session(session_id)
@@ -768,7 +800,7 @@ class ChatService:
             diagnostic = self._intent_diagnostics.begin(
                 session_id, messages, trace_path.with_suffix(".intent.jsonl"),
                 kind="user_turn" if message is not None else "execution_continuation",
-                model=self._model, run_id=run_id,
+                model=self._model, run_id=run_id, include_content=self._trace_include_content,
             )
         diagnostic_error = None
         try:

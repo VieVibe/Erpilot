@@ -71,6 +71,54 @@ async function mockWorkspace(page: Page, approval = false) {
   return mutationRequests;
 }
 
+test('按需加载更早的会话消息', async ({ page }) => {
+  await mockWorkspace(page);
+  const queries: string[] = [];
+  await page.route(/\/api\/sessions\/[^/]+\/state(?:\?|$)/, route => {
+    const url = new URL(route.request().url());
+    queries.push(url.search);
+    const older = url.searchParams.has('before_turn');
+    return route.fulfill({ json: {
+      session_id: url.pathname.split('/')[3], status: 'completed',
+      messages: [{ role: 'user', content: older ? '较早的库存查询' : '最新的库存查询' }],
+      pending_approvals: [], tool_results: [], history_before: older ? null : 1,
+    } });
+  });
+  await page.goto('/');
+  await expect(page.getByText('最新的库存查询', { exact: true })).toBeVisible();
+  expect(queries).toEqual(['?history_limit=20']);
+  await expect(page.getByText('较早的库存查询', { exact: true })).toHaveCount(0);
+  const more = page.getByRole('button', { name: '加载更早消息' });
+  await more.click();
+  await expect(page.locator('.user-message')).toHaveText(['较早的库存查询', '最新的库存查询']);
+  await expect(more).toHaveCount(0);
+  expect(queries).toEqual(['?history_limit=20', '?history_limit=20&before_turn=1']);
+});
+
+
+test('运行状态轮询保留已加载的较早消息', async ({ page }) => {
+  await mockWorkspace(page);
+  let latestRequests = 0;
+  await page.route(/\/api\/sessions\/[^/]+\/state(?:\?|$)/, route => {
+    const url = new URL(route.request().url());
+    const older = url.searchParams.has('before_turn');
+    if (!older) latestRequests += 1;
+    return route.fulfill({ json: {
+      session_id: url.pathname.split('/')[3], status: 'running',
+      messages: [{ role: 'user', content: older ? '较早的订单' : '正在核对的订单' }],
+      pending_approvals: [], tool_results: [], history_before: older ? null : 1,
+    } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: '加载更早消息' }).click();
+  await expect(page.getByText('较早的订单', { exact: true })).toBeVisible();
+  const pollsBefore = latestRequests;
+  await expect.poll(() => latestRequests).toBeGreaterThan(pollsBefore);
+  await expect(page.getByText('较早的订单', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '加载更早消息' })).toHaveCount(0);
+});
+
+
 test('桌面工作台把历史、对话和业务表单分开', async ({ page }) => {
   await mockWorkspace(page); await page.goto('/');
   await expect(page.locator('.workspace-sidebar')).toBeVisible();
@@ -192,7 +240,7 @@ test('真实模型连接错误后核对服务端终态并解锁输入', async ({
     return route.fulfill({ contentType: 'text/event-stream', body:
       'event: error\ndata: ' + JSON.stringify({ code: 'llm_error', message: 'Connection error.' }) + '\n\n' });
   });
-  await page.route('**/api/sessions/*/state', route => !failed ? route.fulfill({ status: 404, json: { detail: 'not found' } }) : route.fulfill({ json: {
+  await page.route(/\/api\/sessions\/[^/]+\/state(?:\?|$)/, route => !failed ? route.fulfill({ status: 404, json: { detail: 'not found' } }) : route.fulfill({ json: {
     session_id: new URL(route.request().url()).pathname.split('/')[3],
     status: failed ? 'failed' : 'completed', messages: [], pending_approvals: [], tool_results: [],
   } }));
@@ -210,7 +258,7 @@ test('连接错误后的中断任务保留输入锁定并提供继续恢复', as
     return route.fulfill({ contentType: 'text/event-stream', body:
       'event: error\ndata: ' + JSON.stringify({ code: 'llm_error', message: 'Connection error.' }) + '\n\n' });
   });
-  await page.route('**/api/sessions/*/state', route => !failed ? route.fulfill({ status: 404, json: { detail: 'not found' } }) : route.fulfill({ json: {
+  await page.route(/\/api\/sessions\/[^/]+\/state(?:\?|$)/, route => !failed ? route.fulfill({ status: 404, json: { detail: 'not found' } }) : route.fulfill({ json: {
     session_id: new URL(route.request().url()).pathname.split('/')[3],
     status: failed ? 'interrupted' : 'completed', messages: [], pending_approvals: [], tool_results: [],
   } }));

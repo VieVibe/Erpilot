@@ -124,14 +124,15 @@ async def test_fresh_session_hint_never_hides_checkpoint_failure(tmp_path, monke
 
     app = _app([], tmp_path)
 
-    async def unavailable(session_id):
+    async def unavailable(session_id, *, history_limit, before_turn):
+        assert (history_limit, before_turn) == (20, None)
         raise SessionError(503, "checkpoint_unavailable", "状态暂不可用")
 
     monkeypatch.setattr(app.state.service, "session_state", unavailable)
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app), base_url="http://test",
     ) as client:
-        response = await client.get("/api/sessions/new/state",
+        response = await client.get("/api/sessions/new/state", params={"history_limit": 20},
                                     headers={"X-Erpilot-Allow-Missing": "1"})
         assert response.status_code == 503
 

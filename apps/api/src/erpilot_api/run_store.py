@@ -85,6 +85,9 @@ class RunStore:
                 );
                 CREATE INDEX IF NOT EXISTS presentation_by_session
                     ON presentation_event(session_id, seq);
+                CREATE INDEX IF NOT EXISTS presentation_by_turn
+                    ON presentation_event(session_id, json_extract(payload, '$.user_index'))
+                    WHERE type='user_message' AND json_valid(payload);
                 CREATE TABLE IF NOT EXISTS draft_form_observation (
                     session_id TEXT PRIMARY KEY,
                     messages_json TEXT NOT NULL
@@ -385,13 +388,53 @@ class RunStore:
             )
             return int(current) + len(new_events)
 
-    def read_presentation_events(self, session_id: str) -> list[dict[str, Any]]:
+    def presentation_turn_count(self, session_id: str) -> int:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT event_id, run_id, segment_id, seq, type, payload, occurred_at "
-                "FROM presentation_event WHERE session_id=? ORDER BY rowid",
+            row = conn.execute(
+                "SELECT COUNT(*) FROM presentation_event "
+                "WHERE session_id=? AND type='user_message'",
                 (session_id,),
-            ).fetchall()
+            ).fetchone()
+        return int(row[0])
+
+    def read_presentation_events(
+        self, session_id: str, turns: range | None = None, *, journal_order: bool = False,
+    ) -> list[dict[str, Any]]:
+        columns = (
+            "SELECT event_id, run_id, segment_id, seq, type, payload, occurred_at "
+            "FROM presentation_event "
+        )
+        with self._connect() as conn:
+            if turns is None:
+                rows = conn.execute(
+                    columns + "WHERE session_id=? ORDER BY rowid",
+                    (session_id,),
+                ).fetchall()
+            elif journal_order:
+                rows = conn.execute(
+                    columns + """
+                        WHERE run_id IN (
+                            SELECT run_id FROM presentation_event
+                            WHERE session_id=? AND type='user_message'
+                            ORDER BY rowid LIMIT ? OFFSET ?
+                        )
+                        ORDER BY rowid
+                    """,
+                    (session_id, len(turns), turns.start),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    columns + """
+                        WHERE run_id IN (
+                            SELECT run_id FROM presentation_event
+                            WHERE session_id=? AND type='user_message' AND json_valid(payload)
+                                AND json_extract(payload, '$.user_index') >= ?
+                                AND json_extract(payload, '$.user_index') < ?
+                        )
+                        ORDER BY rowid
+                    """,
+                    (session_id, turns.start, turns.stop),
+                ).fetchall()
         return [
             {
                 "event_id": row["event_id"],

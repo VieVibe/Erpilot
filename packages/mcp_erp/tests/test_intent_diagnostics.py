@@ -1,5 +1,9 @@
 import asyncio
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from threading import Event
 
 from agent_core.events import ApprovalPending, LoopEnd, StepEnd, StepStarted
 from agent_core.llm import Usage
@@ -44,3 +48,46 @@ def test_crashed_prefix_is_readable_without_claiming_completion(tmp_path):
     # Simulate only the already-flushed prefix surviving a process exit.
     rows = [json.loads(r) for r in path.read_text(encoding="utf-8").splitlines()]
     assert [r["event"] for r in rows] == ["request_start", "business_model_start"]
+
+
+
+def test_concurrent_diagnostics_append_in_sequence(tmp_path, monkeypatch):
+    diagnostics = IntentDiagnostics("shadow")
+    path = tmp_path / "concurrent.jsonl"
+    request = diagnostics.begin("s", [], path, kind="user_turn", model="script", run_id="run")
+    first_opened = Event()
+    second_started = Event()
+    second_finished = Event()
+    original_open = Path.open
+
+    @contextmanager
+    def open_with_delayed_first_append(self, mode="r", *args, **kwargs):
+        if self == path and mode == "a" and not first_opened.is_set():
+            first_opened.set()
+            assert second_started.wait(5)
+            second_finished.wait(0.25)
+        with original_open(self, mode, *args, **kwargs) as file:
+            yield file
+
+    def record_tool_attempt():
+        second_started.set()
+        try:
+            request.write("tool_attempt", {"name": "prepare_order_draft"})
+        finally:
+            second_finished.set()
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "open", open_with_delayed_first_append)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(request.write, "shadow_analysis", {"frame": "测试"})
+            assert first_opened.wait(5)
+            second = executor.submit(record_tool_attempt)
+            first.result(timeout=5)
+            second.result(timeout=5)
+
+    diagnostics.finish("s", request)
+    request.write("late_record", {})
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert [(row["seq"], row["event"]) for row in rows] == [
+        (1, "request_start"), (2, "shadow_analysis"), (3, "tool_attempt"), (4, "request_end"),
+    ]

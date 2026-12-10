@@ -18,6 +18,7 @@ from erpilot_api.modules import (
     BusinessSessionContext,
     PluginApiVersionError,
     PluginEntryPointError,
+    PluginTargetIdentityError,
     installed_module_entry_points,
     load_module,
 )
@@ -251,6 +252,9 @@ async def _check_plugin(
         module = await load_module(spec)
     except PluginApiVersionError:
         typer.echo("插件 API 版本不受当前宿主支持，请检查插件与 Erpilot 的版本。", err=True)
+        raise typer.Exit(1) from None
+    except PluginTargetIdentityError:
+        typer.echo("写插件必须声明有效的目标系统标识 target_identity。", err=True)
         raise typer.Exit(1) from None
     except PluginEntryPointError as error:
         descriptions = {"ambiguous": "插件入口重名", "reserved": "该入口是宿主保留名称"}
