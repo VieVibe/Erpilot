@@ -1,3 +1,4 @@
 # Preserve recorded SHA-256 hashes of immutable evaluation evidence across platforms.
 reports/** -text
 .githooks/* text eol=lf
+packages/evals/src/evals/intent_core_120*.json -text
